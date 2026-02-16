@@ -1,0 +1,94 @@
+services:
+  kafka:
+    image: apache/kafka:4.1.1
+    container_name: stream-kafka
+    user: root
+    env_file:
+      - .env.kafka
+    ports:
+      - "9092:9092"
+    volumes:
+      - kafka_data:/tmp/kafka-logs
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:23.12
+    container_name: stream-clickhouse
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - ../clickhouse_writer/init/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  rest-service:
+    build:
+      context: ../rest_service
+      dockerfile: ../docker/Dockerfile.rest_service
+    container_name: stream-rest
+    ports:
+      - "8080:8080"
+    volumes:
+      - ../data:/data:ro
+    env_file:
+      - .env.rest-service
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/api/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  kafka-transport:
+    build:
+      context: ../kafka_transport
+      dockerfile: ../docker/Dockerfile
+    container_name: stream-kafka-transport
+    depends_on:
+      kafka:
+        condition: service_healthy
+      rest-service:
+        condition: service_healthy
+    env_file:
+      - .env.kafka-transport
+    restart: on-failure
+
+  consumer:
+    build:
+      context: ../consumer
+      dockerfile: ../docker/Dockerfile
+    container_name: stream-consumer
+    depends_on:
+      kafka:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    env_file:
+      - .env.consumer
+    restart: on-failure
+
+  clickhouse-writer:
+    build:
+      context: ../clickhouse_writer
+      dockerfile: ../docker/Dockerfile
+    container_name: stream-clickhouse-writer
+    depends_on:
+      kafka:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    env_file:
+      - .env.clickhouse-writer
+    restart: on-failure
+
+volumes:
+  kafka_data:
+  clickhouse_data:
